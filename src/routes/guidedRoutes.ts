@@ -202,7 +202,7 @@ guidedRouter.post('/steps/:stepId/validate', requireAuth, async (req: Authentica
       id: t.id,
       name: t.name,
       description: t.description,
-      passed: !astResult.failedRuleIds.includes(t.id),
+      passed: false,
       errorHint: t.errorHint,
     }));
 
