@@ -150,6 +150,18 @@ function mongooseSchemaStep(
   field2: string
 ): SeedStepInput {
   const schemaVar = `${modelName.charAt(0).toLowerCase()}${modelName.slice(1)}Schema`;
+  const conceptCheck: IConceptCheckpoint = {
+    question: `In Mongoose, what is the purpose of compiling ${schemaVar} with mongoose.model('${modelName}', ${schemaVar})?`,
+    concept: `Mongoose Models & Schemas (${modelName})`,
+    explanation: `A Mongoose schema defines the structure and validation rules for documents (${field1}, ${field2}), while mongoose.model('${modelName}', ${schemaVar}) creates a constructor/interface to query and persist documents in the MongoDB collection.`,
+    options: [
+      { id: 'opt-a', text: 'A. It creates a React component for rendering forms' },
+      { id: 'opt-b', text: `B. It compiles the schema into a Model interface for querying and saving ${modelName} documents in MongoDB` },
+      { id: 'opt-c', text: 'C. It starts an Express HTTP server listening on port 3000' },
+      { id: 'opt-d', text: 'D. It encrypts all JSON responses sent to the browser' },
+    ],
+    correctOptionId: 'opt-b',
+  };
   return makeStep({
     slug,
     stepNumber,
@@ -165,6 +177,7 @@ function mongooseSchemaStep(
     hint2: `Export \`mongoose.model('${modelName}', ${schemaVar})\` as default.`,
     initialCode: `import mongoose from 'mongoose';\n\nconst ${schemaVar} = new mongoose.Schema({\n  // TODO: add ${field1} and ${field2} fields\n});\n\nexport default null;\n`,
     solutionCode: `import mongoose from 'mongoose';\n\nconst ${schemaVar} = new mongoose.Schema({\n  ${field1}: { type: String, required: true },\n  ${field2}: { type: String, default: '' },\n});\n\nexport default mongoose.model('${modelName}', ${schemaVar});\n`,
+    conceptCheck,
     astRules: [
       {
         ruleId: `${slug}-${stepNumber}-ast-1`,
@@ -228,6 +241,59 @@ function expressRouteStep(
 
   const statusLine = method === 'post' ? 'res.status(201).json(data);' : 'res.json(data);';
 
+  const defaultRouteConcept: IConceptCheckpoint =
+    method === 'get'
+      ? {
+          question: `Which HTTP status code and Mongoose call are standard for retrieving records in GET ${routePath}?`,
+          concept: `RESTful GET Endpoints (${modelName})`,
+          explanation: `A GET endpoint fetches documents using ${modelName}.find() without mutating server state and returns HTTP 200 OK with the JSON payload (or 500 on server errors).`,
+          options: [
+            { id: 'opt-a', text: `A. 200 OK with ${modelName}.find()` },
+            { id: 'opt-b', text: `B. 201 Created with ${modelName}.findByIdAndDelete()` },
+            { id: 'opt-c', text: `C. 404 Not Found with ${modelName}.create()` },
+            { id: 'opt-d', text: 'D. 301 Moved Permanently with res.send()' },
+          ],
+          correctOptionId: 'opt-a',
+        }
+      : method === 'post'
+        ? {
+            question: `Which HTTP status code should POST ${routePath} return after successfully creating a new ${modelName} document?`,
+            concept: `RESTful POST Endpoints (${modelName})`,
+            explanation: `HTTP 201 Created indicates the request succeeded and resulted in a new ${modelName} resource being saved in MongoDB.`,
+            options: [
+              { id: 'opt-a', text: 'A. 204 No Content' },
+              { id: 'opt-b', text: 'B. 201 Created' },
+              { id: 'opt-c', text: 'C. 302 Found' },
+              { id: 'opt-d', text: 'D. 400 Bad Request' },
+            ],
+            correctOptionId: 'opt-b',
+          }
+        : method === 'put'
+          ? {
+              question: `Why do we pass { new: true } to ${modelName}.findByIdAndUpdate(req.params.id, req.body, { new: true })?`,
+              concept: `Updating Documents in Mongoose (${modelName})`,
+              explanation: `By default, findByIdAndUpdate returns the document before the update. Passing { new: true } tells Mongoose to return the updated ${modelName} document.`,
+              options: [
+                { id: 'opt-a', text: 'A. It creates a new collection in MongoDB' },
+                { id: 'opt-b', text: 'B. It skips all schema validation checks' },
+                { id: 'opt-c', text: `C. It returns the updated ${modelName} document instead of the old one` },
+                { id: 'opt-d', text: 'D. It deletes the previous record from the database' },
+              ],
+              correctOptionId: 'opt-c',
+            }
+          : {
+              question: `Why should DELETE ${routePath} wrap ${modelName}.findByIdAndDelete(req.params.id) inside a try...catch block?`,
+              concept: `Error Handling in Async Routes (${modelName})`,
+              explanation: `Database calls are asynchronous and can fail (e.g., invalid ObjectId or connection error). Wrapping them in try...catch prevents unhandled rejections and lets you return a clean JSON error response.`,
+              options: [
+                { id: 'opt-a', text: 'A. It makes MongoDB queries execute synchronously' },
+                { id: 'opt-b', text: 'B. It catches async errors so the server responds cleanly instead of crashing or hanging' },
+                { id: 'opt-c', text: 'C. Express requires try...catch to parse JSON bodies' },
+                { id: 'opt-d', text: 'D. It automatically backs up deleted records' },
+              ],
+              correctOptionId: 'opt-b',
+            };
+
   return makeStep({
     slug,
     stepNumber,
@@ -244,7 +310,7 @@ function expressRouteStep(
     hint2: `Wrap \`await ${modelMethod}\` in \`try...catch\` and export \`router\`.`,
     initialCode: `import express from 'express';\nimport ${modelName} from '../models/${modelName}.js';\n\nconst router = express.Router();\n\n// TODO: Implement ${upper} ${routePath}\n\nexport default router;\n`,
     solutionCode: `import express from 'express';\nimport ${modelName} from '../models/${modelName}.js';\n\nconst router = express.Router();\n\nrouter.${method}('${routePath}', async (req, res) => {\n  try {\n    const data = await ${modelMethod};\n    ${statusLine}\n  } catch (err) {\n    res.status(500).json({ error: err.message });\n  }\n});\n\nexport default router;\n`,
-    conceptCheck,
+    conceptCheck: conceptCheck ?? defaultRouteConcept,
     astRules: [
       {
         ruleId: `${slug}-${stepNumber}-ast-1`,
@@ -314,6 +380,34 @@ function reactComponentStep(
     },
   ];
 
+  const defaultReactConcept: IConceptCheckpoint = withForm
+    ? {
+        question: `In ${componentName}, why do we call e.preventDefault() inside handleSubmit?`,
+        concept: 'Controlled React Forms',
+        explanation:
+          'By default, submitting an HTML <form> triggers a full page reload. Calling e.preventDefault() lets React handle the submission in JavaScript and update state smoothly.',
+        options: [
+          { id: 'opt-a', text: 'A. It clears the MongoDB collection before inserting' },
+          { id: 'opt-b', text: 'B. It stops the browser from reloading the page so React can handle the submit in JS' },
+          { id: 'opt-c', text: 'C. It automatically validates email addresses' },
+          { id: 'opt-d', text: 'D. It encrypts the form input fields' },
+        ],
+        correctOptionId: 'opt-b',
+      }
+    : {
+        question: `In ${componentName}, why do we pass an empty dependency array [] to useEffect(() => { ... }, [])?`,
+        concept: 'React useEffect Lifecycle',
+        explanation:
+          'An empty dependency array tells React to run the effect only once after the component mounts, preventing repeated data fetches on every re-render.',
+        options: [
+          { id: 'opt-a', text: 'A. To run the effect on every single keystroke' },
+          { id: 'opt-b', text: 'B. To disable the effect completely' },
+          { id: 'opt-c', text: 'C. To run the effect only once when the component first mounts' },
+          { id: 'opt-d', text: 'D. To prevent React from updating state' },
+        ],
+        correctOptionId: 'opt-c',
+      };
+
   return makeStep({
     slug,
     stepNumber,
@@ -334,7 +428,7 @@ function reactComponentStep(
       : 'Map over `items` inside a `<ul>` list.',
     initialCode,
     solutionCode,
-    conceptCheck,
+    conceptCheck: conceptCheck ?? defaultReactConcept,
     astRules,
     unitTests: [
       {
