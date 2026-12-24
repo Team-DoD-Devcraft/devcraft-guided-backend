@@ -1,0 +1,11 @@
+name: Bug Report
+description: Report a bug in Guided Workspace Backend
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: Describe the bug
+    validations:
+      required: true
