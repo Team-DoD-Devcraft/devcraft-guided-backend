@@ -1,5 +1,8 @@
 import { Router } from 'express';
+import { z } from 'zod';
+import { getEnvConfig } from '../config/env';
 import { requireAuth, type AuthenticatedRequest } from '../middleware/auth';
+import { validateBody } from '../middleware/validate';
 import { GuidedProject } from '../models/GuidedProject';
 import { ProjectStep } from '../models/ProjectStep';
 import { UserProjectProgress } from '../models/UserProjectProgress';
@@ -25,17 +28,34 @@ function getReqUser(req: AuthenticatedRequest) {
 
 async function dispatchXpIfConfigured(payload: {
   userId: string;
-  sourceType: string;
   sourceEventId: string;
   amount: number;
 }) {
-  const xpUrl = process.env.XP_SERVICE_URL;
-  if (!xpUrl) return;
+  const { xpServiceUrl, xpServiceToken } = getEnvConfig();
+  if (!xpServiceUrl) return;
+
+  const eventBody = {
+    userId: payload.userId,
+    producer: 'workspace',
+    sourceType: 'workspace',
+    sourceEventId: payload.sourceEventId,
+    amount: payload.amount,
+    awardedAt: new Date().toISOString(),
+  };
+
   try {
-    await fetch(xpUrl, {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Idempotency-Key': payload.sourceEventId,
+    };
+    if (xpServiceToken) {
+      headers.Authorization = `Bearer ${xpServiceToken}`;
+    }
+
+    await fetch(xpServiceUrl, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload),
+      headers,
+      body: JSON.stringify(eventBody),
     });
   } catch {
     // Non-blocking: XP is already persisted in UserProjectProgress
@@ -162,8 +182,7 @@ guidedRouter.post('/steps/:stepId/concept-check', requireAuth, async (req: Authe
       );
       await dispatchXpIfConfigured({
         userId,
-        sourceType: 'CONCEPT_CHECK',
-        sourceEventId: `${projectId}:${step.stepId}`,
+        sourceEventId: `ws-concept-${projectId}-${step.stepId}`,
         amount: xpAwarded,
       });
     }
@@ -254,8 +273,7 @@ guidedRouter.post('/steps/:stepId/validate', requireAuth, async (req: Authentica
     if (xpAwarded > 0) {
       await dispatchXpIfConfigured({
         userId,
-        sourceType: 'GUIDED_STEP',
-        sourceEventId: `${projectId}:${step.stepId}`,
+        sourceEventId: `ws-step-${projectId}-${step.stepId}`,
         amount: xpAwarded,
       });
     }
@@ -463,50 +481,102 @@ guidedRouter.get('/preferences', requireAuth, async (req: AuthenticatedRequest, 
   }
 });
 
-// PUT /api/guided/preferences — Upsert user settings/preferences in MongoDB
-guidedRouter.put('/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
-  try {
-    const userId = getReqUser(req).userId;
-    const body = (req.body || {}) as PreferencesPayload;
-    const normalized = normalizePreferences(body);
-
-    const setFields: Record<string, unknown> = {};
-    const onInsertFields: Record<string, unknown> = { userId };
-
-    if (body.editor !== undefined) setFields.editor = normalized.editor;
-    else onInsertFields.editor = normalized.editor;
-
-    if (body.notifications !== undefined) setFields.notifications = normalized.notifications;
-    else onInsertFields.notifications = normalized.notifications;
-
-    if (body.learning !== undefined) setFields.learning = normalized.learning;
-    else onInsertFields.learning = normalized.learning;
-
-    if (body.appearance !== undefined) setFields.appearance = normalized.appearance;
-    else onInsertFields.appearance = normalized.appearance;
-
-    if (body.profile !== undefined) setFields.profile = normalized.profile;
-    else onInsertFields.profile = normalized.profile;
-
-    const updateDoc: Record<string, unknown> = { $setOnInsert: onInsertFields };
-    if (Object.keys(setFields).length > 0) {
-      updateDoc.$set = setFields;
-    }
-
-    const updated = await UserPreferences.findOneAndUpdate(
-      { userId },
-      updateDoc,
-      { upsert: true, new: true }
-    ).lean();
-
-    res.json({
-      data: {
-        ...normalizePreferences(updated),
-        updatedAt: updated?.updatedAt ?? new Date(),
-      },
-    });
-  } catch (err) {
-    console.error('Failed to save user preferences:', err);
-    res.status(500).json({ error: 'Failed to save user preferences' });
-  }
+const preferencesSchema = z.object({
+  editor: z
+    .object({
+      fontSize: z.number().finite().optional(),
+      tabSize: z.union([z.literal(2), z.literal(4)]).optional(),
+      wordWrap: z.boolean().optional(),
+      lineNumbers: z.boolean().optional(),
+      minimap: z.boolean().optional(),
+      autoSave: z.boolean().optional(),
+      antiBoredomBreaks: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
+  notifications: z
+    .object({
+      validationToasts: z.boolean().optional(),
+      conceptCheckReminders: z.boolean().optional(),
+      mentorReplyAlerts: z.boolean().optional(),
+      streakReminders: z.boolean().optional(),
+      weeklyDigest: z.boolean().optional(),
+    })
+    .strict()
+    .optional(),
+  learning: z
+    .object({
+      dailyGoalMinutes: z
+        .union([z.literal(15), z.literal(30), z.literal(45), z.literal(60), z.literal(90)])
+        .optional(),
+      weeklyXpTarget: z.number().finite().optional(),
+    })
+    .strict()
+    .optional(),
+  appearance: z
+    .object({
+      sidebarDefault: z.enum(['expanded', 'collapsed']).optional(),
+    })
+    .strict()
+    .optional(),
+  profile: z
+    .object({
+      displayName: z.string().max(120).optional(),
+      title: z.string().max(120).optional(),
+      skills: z.array(z.string().max(40)).max(12).optional(),
+    })
+    .strict()
+    .optional(),
 });
+
+// PUT /api/guided/preferences — Upsert user settings/preferences in MongoDB
+guidedRouter.put(
+  '/preferences',
+  requireAuth,
+  validateBody(preferencesSchema),
+  async (req: AuthenticatedRequest, res) => {
+    try {
+      const userId = getReqUser(req).userId;
+      const body = (req.body || {}) as PreferencesPayload;
+      const normalized = normalizePreferences(body);
+
+      const setFields: Record<string, unknown> = {};
+      const onInsertFields: Record<string, unknown> = { userId };
+
+      if (body.editor !== undefined) setFields.editor = normalized.editor;
+      else onInsertFields.editor = normalized.editor;
+
+      if (body.notifications !== undefined) setFields.notifications = normalized.notifications;
+      else onInsertFields.notifications = normalized.notifications;
+
+      if (body.learning !== undefined) setFields.learning = normalized.learning;
+      else onInsertFields.learning = normalized.learning;
+
+      if (body.appearance !== undefined) setFields.appearance = normalized.appearance;
+      else onInsertFields.appearance = normalized.appearance;
+
+      if (body.profile !== undefined) setFields.profile = normalized.profile;
+      else onInsertFields.profile = normalized.profile;
+
+      const updateDoc: Record<string, unknown> = { $setOnInsert: onInsertFields };
+      if (Object.keys(setFields).length > 0) {
+        updateDoc.$set = setFields;
+      }
+
+      const updated = await UserPreferences.findOneAndUpdate({ userId }, updateDoc, {
+        upsert: true,
+        new: true,
+      }).lean();
+
+      res.json({
+        data: {
+          ...normalizePreferences(updated),
+          updatedAt: updated?.updatedAt ?? new Date(),
+        },
+      });
+    } catch (err) {
+      console.error('Failed to save user preferences:', err);
+      res.status(500).json({ error: 'Failed to save user preferences' });
+    }
+  }
+);
