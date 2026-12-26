@@ -4,6 +4,12 @@ import { GuidedProject } from '../models/GuidedProject';
 import { ProjectStep } from '../models/ProjectStep';
 import { UserProjectProgress } from '../models/UserProjectProgress';
 import { UserStepAttempt } from '../models/UserStepAttempt';
+import {
+  UserPreferences,
+  type DailyGoalMinutes,
+  type EditorTabSize,
+  type SidebarPreference,
+} from '../models/UserPreferences';
 import { validateCodeWithAST } from '../services/astValidationService';
 import { runInSandbox } from '../services/jestSandboxRunner';
 import { getPersonalizedMeme, recordMemeReaction } from '../services/memeService';
@@ -314,4 +320,193 @@ guidedRouter.post('/memes/:memeId/react', requireAuth, async (req: Authenticated
     }
   );
   res.json({ data: result });
+});
+
+interface PreferencesPayload {
+  editor?: Partial<{
+    fontSize: number;
+    tabSize: EditorTabSize;
+    wordWrap: boolean;
+    lineNumbers: boolean;
+    minimap: boolean;
+    autoSave: boolean;
+    antiBoredomBreaks: boolean;
+  }>;
+  notifications?: Partial<{
+    validationToasts: boolean;
+    conceptCheckReminders: boolean;
+    mentorReplyAlerts: boolean;
+    streakReminders: boolean;
+    weeklyDigest: boolean;
+  }>;
+  learning?: Partial<{
+    dailyGoalMinutes: DailyGoalMinutes;
+    weeklyXpTarget: number;
+  }>;
+  appearance?: Partial<{
+    sidebarDefault: SidebarPreference;
+  }>;
+  profile?: Partial<{
+    displayName: string;
+    title: string;
+    skills: string[];
+  }>;
+}
+
+const ALLOWED_DAILY_GOALS: DailyGoalMinutes[] = [15, 30, 45, 60, 90];
+
+function normalizePreferences(raw?: PreferencesPayload | null) {
+  const fontSizeRaw = Number(raw?.editor?.fontSize);
+  const fontSize = Number.isFinite(fontSizeRaw)
+    ? Math.min(20, Math.max(12, Math.round(fontSizeRaw)))
+    : 13;
+
+  const tabSize: EditorTabSize = raw?.editor?.tabSize === 4 ? 4 : 2;
+
+  const goalRaw = raw?.learning?.dailyGoalMinutes;
+  const dailyGoalMinutes: DailyGoalMinutes =
+    typeof goalRaw === 'number' && ALLOWED_DAILY_GOALS.includes(goalRaw)
+      ? goalRaw
+      : 30;
+
+  const xpRaw = Number(raw?.learning?.weeklyXpTarget);
+  const weeklyXpTarget = Number.isFinite(xpRaw)
+    ? Math.min(5000, Math.max(100, Math.round(xpRaw / 50) * 50))
+    : 500;
+
+  const sidebarDefault: SidebarPreference =
+    raw?.appearance?.sidebarDefault === 'collapsed' ? 'collapsed' : 'expanded';
+
+  const skills = Array.isArray(raw?.profile?.skills)
+    ? raw.profile.skills
+        .filter((s): s is string => typeof s === 'string')
+        .map((s) => s.trim())
+        .filter(Boolean)
+        .slice(0, 12)
+        .map((s) => s.slice(0, 40))
+    : [];
+
+  const displayName =
+    typeof raw?.profile?.displayName === 'string' && raw.profile.displayName.trim()
+      ? raw.profile.displayName.trim().slice(0, 120)
+      : undefined;
+
+  const title =
+    typeof raw?.profile?.title === 'string' && raw.profile.title.trim()
+      ? raw.profile.title.trim().slice(0, 120)
+      : undefined;
+
+  return {
+    editor: {
+      fontSize,
+      tabSize,
+      wordWrap: typeof raw?.editor?.wordWrap === 'boolean' ? raw.editor.wordWrap : true,
+      lineNumbers: typeof raw?.editor?.lineNumbers === 'boolean' ? raw.editor.lineNumbers : true,
+      minimap: typeof raw?.editor?.minimap === 'boolean' ? raw.editor.minimap : false,
+      autoSave: typeof raw?.editor?.autoSave === 'boolean' ? raw.editor.autoSave : true,
+      antiBoredomBreaks:
+        typeof raw?.editor?.antiBoredomBreaks === 'boolean'
+          ? raw.editor.antiBoredomBreaks
+          : true,
+    },
+    notifications: {
+      validationToasts:
+        typeof raw?.notifications?.validationToasts === 'boolean'
+          ? raw.notifications.validationToasts
+          : true,
+      conceptCheckReminders:
+        typeof raw?.notifications?.conceptCheckReminders === 'boolean'
+          ? raw.notifications.conceptCheckReminders
+          : true,
+      mentorReplyAlerts:
+        typeof raw?.notifications?.mentorReplyAlerts === 'boolean'
+          ? raw.notifications.mentorReplyAlerts
+          : true,
+      streakReminders:
+        typeof raw?.notifications?.streakReminders === 'boolean'
+          ? raw.notifications.streakReminders
+          : true,
+      weeklyDigest:
+        typeof raw?.notifications?.weeklyDigest === 'boolean'
+          ? raw.notifications.weeklyDigest
+          : false,
+    },
+    learning: {
+      dailyGoalMinutes,
+      weeklyXpTarget,
+    },
+    appearance: {
+      sidebarDefault,
+    },
+    profile: {
+      displayName,
+      title,
+      skills,
+    },
+  };
+}
+
+// GET /api/guided/preferences — Fetch user settings/preferences from MongoDB
+guidedRouter.get('/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = getReqUser(req).userId;
+    const existing = await UserPreferences.findOne({ userId }).lean();
+    res.json({
+      data: {
+        ...normalizePreferences(existing),
+        updatedAt: existing?.updatedAt ?? null,
+      },
+    });
+  } catch (err) {
+    console.error('Failed to fetch user preferences:', err);
+    res.status(500).json({ error: 'Failed to fetch user preferences' });
+  }
+});
+
+// PUT /api/guided/preferences — Upsert user settings/preferences in MongoDB
+guidedRouter.put('/preferences', requireAuth, async (req: AuthenticatedRequest, res) => {
+  try {
+    const userId = getReqUser(req).userId;
+    const body = (req.body || {}) as PreferencesPayload;
+    const normalized = normalizePreferences(body);
+
+    const setFields: Record<string, unknown> = {};
+    const onInsertFields: Record<string, unknown> = { userId };
+
+    if (body.editor !== undefined) setFields.editor = normalized.editor;
+    else onInsertFields.editor = normalized.editor;
+
+    if (body.notifications !== undefined) setFields.notifications = normalized.notifications;
+    else onInsertFields.notifications = normalized.notifications;
+
+    if (body.learning !== undefined) setFields.learning = normalized.learning;
+    else onInsertFields.learning = normalized.learning;
+
+    if (body.appearance !== undefined) setFields.appearance = normalized.appearance;
+    else onInsertFields.appearance = normalized.appearance;
+
+    if (body.profile !== undefined) setFields.profile = normalized.profile;
+    else onInsertFields.profile = normalized.profile;
+
+    const updateDoc: Record<string, unknown> = { $setOnInsert: onInsertFields };
+    if (Object.keys(setFields).length > 0) {
+      updateDoc.$set = setFields;
+    }
+
+    const updated = await UserPreferences.findOneAndUpdate(
+      { userId },
+      updateDoc,
+      { upsert: true, new: true }
+    ).lean();
+
+    res.json({
+      data: {
+        ...normalizePreferences(updated),
+        updatedAt: updated?.updatedAt ?? new Date(),
+      },
+    });
+  } catch (err) {
+    console.error('Failed to save user preferences:', err);
+    res.status(500).json({ error: 'Failed to save user preferences' });
+  }
 });
